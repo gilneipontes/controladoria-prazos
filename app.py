@@ -595,6 +595,11 @@ def atualizar_prazo(id_prazo: int, campos: dict) -> None:
     finally:
         carregar_prazos.clear()
 
+def excluir_processo(id_processo: int) -> None:
+    """Exclui o cadastro de um processo (uma linha da tabela processos)."""
+    supabase().table(TABELA_PROCESSOS).delete().eq("id", id_processo).execute()
+    carregar_processos.clear()
+
 def atualizar_processo(id_processo: int, campos: dict) -> None:
     """
     Atualiza um processo específico no Supabase com tratamento de erro robusto.
@@ -2502,6 +2507,31 @@ def gerenciar_processos(df_processos: pd.DataFrame, df_prazos: pd.DataFrame) -> 
                                         st.error(f"❌ Erro: {str(e2)}")
                                 else:
                                     st.error(f"❌ Erro ao atualizar: {str(e)}")
+
+            # ===== EXCLUIR PROCESSO (só se não tiver prazos vinculados) =====
+            chave_conf_excl = f"conf_excl_proc_{proc['id']}"
+            if len(todos_prazos) > 0:
+                st.caption("🔒 Este processo tem prazos vinculados. Para excluí-lo, exclua ou arquive os prazos antes.")
+            elif not st.session_state.get(chave_conf_excl):
+                if st.button("🗑️ Excluir este processo", key=f"btn_excl_proc_{proc['id']}"):
+                    st.session_state[chave_conf_excl] = True
+                    st.rerun()
+            else:
+                st.error("🔴 ATENÇÃO: excluir o processo é permanente!")
+                col_sim, col_nao = st.columns(2)
+                with col_sim:
+                    if st.button("🗑️ SIM, excluir processo", type="primary", use_container_width=True, key=f"sim_excl_proc_{proc['id']}"):
+                        try:
+                            excluir_processo(proc["id"])
+                            st.session_state.pop(chave_conf_excl, None)
+                            st.success("✅ Processo excluído!")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"❌ Erro ao excluir: {str(e)}")
+                with col_nao:
+                    if st.button("❌ NÃO, cancelar", use_container_width=True, key=f"nao_excl_proc_{proc['id']}"):
+                        st.session_state.pop(chave_conf_excl, None)
+                        st.rerun()
 
             st.divider()
 
