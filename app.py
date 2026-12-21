@@ -595,10 +595,13 @@ def atualizar_prazo(id_prazo: int, campos: dict) -> None:
     finally:
         carregar_prazos.clear()
 
-def excluir_processo(id_processo: int) -> None:
-    """Exclui o cadastro de um processo (uma linha da tabela processos)."""
+def excluir_processo(id_processo: int, numero: str = None, apagar_prazos: bool = False) -> None:
+    """Exclui um processo. Se apagar_prazos=True, apaga também os prazos com o mesmo número."""
+    if apagar_prazos and numero:
+        supabase().table(TABELA_PRAZOS).delete().eq("processo", numero).execute()
     supabase().table(TABELA_PROCESSOS).delete().eq("id", id_processo).execute()
     carregar_processos.clear()
+    carregar_prazos.clear()
 
 def atualizar_processo(id_processo: int, campos: dict) -> None:
     """
@@ -2508,21 +2511,23 @@ def gerenciar_processos(df_processos: pd.DataFrame, df_prazos: pd.DataFrame) -> 
                                 else:
                                     st.error(f"❌ Erro ao atualizar: {str(e)}")
 
-            # ===== EXCLUIR PROCESSO (só se não tiver prazos vinculados) =====
+            # ===== EXCLUIR PROCESSO (apaga também os prazos vinculados, com confirmação) =====
             chave_conf_excl = f"conf_excl_proc_{proc['id']}"
-            if len(todos_prazos) > 0:
-                st.caption("🔒 Este processo tem prazos vinculados. Para excluí-lo, exclua ou arquive os prazos antes.")
-            elif not st.session_state.get(chave_conf_excl):
+            qtd_vinc = len(todos_prazos)
+            if not st.session_state.get(chave_conf_excl):
                 if st.button("🗑️ Excluir este processo", key=f"btn_excl_proc_{proc['id']}"):
                     st.session_state[chave_conf_excl] = True
                     st.rerun()
             else:
-                st.error("🔴 ATENÇÃO: excluir o processo é permanente!")
+                if qtd_vinc > 0:
+                    st.error(f"🔴 Este processo tem {qtd_vinc} prazo(s) vinculado(s). Ao confirmar, o processo E ESSES PRAZOS serão apagados DEFINITIVAMENTE.")
+                else:
+                    st.error("🔴 ATENÇÃO: excluir o processo é permanente!")
                 col_sim, col_nao = st.columns(2)
                 with col_sim:
-                    if st.button("🗑️ SIM, excluir processo", type="primary", use_container_width=True, key=f"sim_excl_proc_{proc['id']}"):
+                    if st.button("🗑️ SIM, excluir", type="primary", use_container_width=True, key=f"sim_excl_proc_{proc['id']}"):
                         try:
-                            excluir_processo(proc["id"])
+                            excluir_processo(proc["id"], proc["numero"], apagar_prazos=qtd_vinc > 0)
                             st.session_state.pop(chave_conf_excl, None)
                             st.success("✅ Processo excluído!")
                             st.rerun()
