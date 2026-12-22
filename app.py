@@ -266,10 +266,13 @@ def acesso_liberado() -> bool:
 
     _logo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo.png")
     if os.path.exists(_logo):
-        _c1, _c2, _c3 = st.columns([1, 2, 1])
+        _c1, _c2 = st.columns([1, 6], vertical_alignment="center")
+        with _c1:
+            st.image(_logo, width=120)
         with _c2:
-            st.image(_logo, use_container_width=True)
-    st.title("⚖️ Controladoria Jurídica")
+            st.title("Controladoria Jurídica")
+    else:
+        st.title("⚖️ Controladoria Jurídica")
     with st.form("login"):
         senha = st.text_input("Senha de acesso", type="password")
         if st.form_submit_button("Entrar", type="primary"):
