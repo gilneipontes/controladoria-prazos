@@ -7108,6 +7108,8 @@ def main() -> None:
         st.stop()
 
     with st.sidebar:
+        if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo.png")):
+            st.image(os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo.png"), use_container_width=True)
         st.title("⚖️ Controladoria")
         # ===== CADASTROS: abrem em janela no centro da tela =====
         st.caption("➕ CADASTRAR")
