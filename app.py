@@ -6736,6 +6736,16 @@ def excluir_pagamento(id_pagamento: int) -> None:
     carregar_financeiro.clear()
 
 
+def _somar_meses(d: dt.date, meses: int) -> dt.date:
+    """Soma meses a uma data, ajustando para o último dia do mês quando preciso."""
+    import calendar
+    m = d.month - 1 + meses
+    ano = d.year + m // 12
+    mes = m % 12 + 1
+    dia = min(d.day, calendar.monthrange(ano, mes)[1])
+    return dt.date(ano, mes, dia)
+
+
 def _reais(v) -> str:
     try:
         return f"R$ {float(v):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
@@ -6884,7 +6894,7 @@ def tela_financeiro(df_processos: pd.DataFrame) -> None:
                 st.session_state.aviso = "✅ Cobrança cancelada."
                 st.rerun()
 
-    # ===== NOVA COBRANÇA =====
+    # ===== NOVA COBRANÇA (com opção de parcelar) =====
     with tab_novo:
         ativos_proc = df_processos[df_processos["ativo"]].drop_duplicates(subset=["numero"]).sort_values("numero") if not df_processos.empty else pd.DataFrame()
         mapa_proc = {"— sem processo —": (None, "")}
@@ -6897,32 +6907,48 @@ def tela_financeiro(df_processos: pd.DataFrame) -> None:
                 proc_escolhido = st.selectbox("Processo (opcional)", list(mapa_proc.keys()), key="fin_novo_proc")
                 cliente_txt = st.text_input("Cliente *", help="Se escolher um processo acima, pode deixar em branco.")
                 tipo = st.selectbox("Tipo", TIPOS_COBRANCA)
-                descricao = st.text_input("Descrição", placeholder="Ex: 2ª parcela dos honorários")
+                descricao = st.text_input("Descrição", placeholder="Ex: Honorários do processo")
             with n2:
-                valor_novo = st.number_input("Valor total (R$) *", min_value=0.0, step=50.0, format="%.2f")
-                venc_novo = st.date_input("Vencimento", value=hoje(), format="DD/MM/YYYY")
-                obs_novo = st.text_area("Observações", height=100)
+                valor_novo = st.number_input("Valor total (R$) *", min_value=0.0, step=50.0, format="%.2f",
+                                             help="Se for parcelar, informe o valor TOTAL. O sistema divide.")
+                n_parcelas = st.number_input("Número de parcelas", min_value=1, max_value=120, value=1, step=1,
+                                             help="1 = cobrança única.")
+                venc_novo = st.date_input("Vencimento (1ª parcela)", value=hoje(), format="DD/MM/YYYY")
+            obs_novo = st.text_area("Observações", height=80)
 
             if st.form_submit_button("💾 Salvar cobrança", type="primary", use_container_width=True):
                 num_proc, cli_proc = mapa_proc[proc_escolhido]
                 cliente_final = (cliente_txt or cli_proc or "").strip()
+                n = int(n_parcelas)
+                total = round(float(valor_novo), 2)
                 if not cliente_final:
                     st.error("❌ Informe o cliente.")
-                elif valor_novo <= 0:
+                elif total <= 0:
                     st.error("❌ Informe o valor da cobrança.")
                 else:
                     try:
-                        inserir_cobranca({
-                            "cliente": cliente_final,
-                            "processo": num_proc,
-                            "tipo": tipo,
-                            "descricao": descricao.strip() or None,
-                            "valor_total": round(float(valor_novo), 2),
-                            "vencimento": venc_novo.isoformat(),
-                            "cancelada": False,
-                            "observacoes": obs_novo.strip() or None,
-                        })
-                        st.session_state.aviso = "✅ Cobrança cadastrada!"
+                        base = round(total / n, 2)
+                        valores = [base] * (n - 1) + [round(total - base * (n - 1), 2)]
+                        desc_base = descricao.strip()
+                        registros = []
+                        for i, valor_i in enumerate(valores, start=1):
+                            if n == 1:
+                                desc_i = desc_base or None
+                            else:
+                                desc_i = (f"{desc_base} – " if desc_base else "") + f"Parcela {i}/{n}"
+                            registros.append({
+                                "cliente": cliente_final,
+                                "processo": num_proc,
+                                "tipo": tipo,
+                                "descricao": desc_i,
+                                "valor_total": valor_i,
+                                "vencimento": _somar_meses(venc_novo, i - 1).isoformat(),
+                                "cancelada": False,
+                                "observacoes": obs_novo.strip() or None,
+                            })
+                        supabase().table(TABELA_FIN).insert(registros).execute()
+                        carregar_financeiro.clear()
+                        st.session_state.aviso = f"✅ {n} cobrança(s) cadastrada(s)!"
                         st.rerun()
                     except Exception as e:
                         st.error(f"❌ Erro ao salvar: {e}")
