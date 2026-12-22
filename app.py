@@ -264,6 +264,11 @@ def acesso_liberado() -> bool:
     if st.session_state.get("autenticado"):
         return True
 
+    _logo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo.png")
+    if os.path.exists(_logo):
+        _c1, _c2, _c3 = st.columns([1, 2, 1])
+        with _c2:
+            st.image(_logo, use_container_width=True)
     st.title("⚖️ Controladoria Jurídica")
     with st.form("login"):
         senha = st.text_input("Senha de acesso", type="password")
