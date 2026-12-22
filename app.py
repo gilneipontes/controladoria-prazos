@@ -19,6 +19,7 @@ import datetime as dt
 import hmac
 import os
 import re
+import uuid
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -6725,6 +6726,14 @@ def atualizar_cobranca(id_cobranca: int, campos: dict) -> None:
     carregar_financeiro.clear()
 
 
+def excluir_cobrancas(ids: list) -> None:
+    """Exclui cobranças (e, por cascata, os pagamentos delas)."""
+    if not ids:
+        return
+    supabase().table(TABELA_FIN).delete().in_("id", [int(i) for i in ids]).execute()
+    carregar_financeiro.clear()
+
+
 def registrar_pagamento(id_cobranca: int, data: dt.date, valor: float, forma: str, obs: str) -> None:
     supabase().table(TABELA_PAG).insert({
         "cobranca_id": id_cobranca,
@@ -6871,6 +6880,24 @@ def tela_financeiro(df_processos: pd.DataFrame) -> None:
                         except Exception as e:
                             st.error(f"❌ Erro ao atualizar: {e}")
 
+            # ----- excluir a cobrança ou todas as parcelas do mesmo lançamento -----
+            grupo_e = ce["grupo"] if "grupo" in df.columns and isinstance(ce.get("grupo"), str) else None
+            ids_excluir = [int(x) for x in df[df["grupo"] == grupo_e]["id"]] if grupo_e else [id_e]
+            pagos_excluir = float(df_p[df_p["cobranca_id"].isin(ids_excluir)]["valor"].sum()) if not df_p.empty else 0.0
+            rotulo_del = (f"🗑️ Excluir TODAS as {len(ids_excluir)} parcelas deste lançamento" if len(ids_excluir) > 1
+                          else "🗑️ Excluir esta cobrança")
+            with st.expander("🗑️ Excluir"):
+                st.warning("Exclusão permanente. Os pagamentos registrados nessas cobranças também serão apagados."
+                           + (f" Já há {_reais(pagos_excluir)} em pagamentos." if pagos_excluir > 0 else ""))
+                if st.checkbox("Entendo que é permanente e quero excluir", key=f"conf_del_{id_e}"):
+                    if st.button(rotulo_del, type="primary", key=f"del_btn_{id_e}"):
+                        try:
+                            excluir_cobrancas(ids_excluir)
+                            st.session_state.aviso = f"✅ {len(ids_excluir)} cobrança(s) excluída(s)."
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"❌ Erro ao excluir: {e}")
+
     # ===== DAR BAIXA =====
     with tab_baixa:
         abertas = df[(~df["cancelada"]) & (df["saldo"] > 0.005)] if not df.empty else df
@@ -7015,6 +7042,7 @@ def tela_financeiro(df_processos: pd.DataFrame) -> None:
                          key="fin_salvar_parc", disabled=(diferenca or not datas_ok or valores_ed.isna().any() or (valores_ed <= 0).any())):
                 try:
                     registros = []
+                    grupo_id = uuid.uuid4().hex
                     for _, linha in editado.iterrows():
                         i = int(linha["Parcela"])
                         n = meta["n"]
@@ -7031,6 +7059,7 @@ def tela_financeiro(df_processos: pd.DataFrame) -> None:
                             "vencimento": pd.to_datetime(linha["Vencimento"]).date().isoformat(),
                             "cancelada": False,
                             "observacoes": meta["observacoes"],
+                            "grupo": grupo_id,
                         })
                     supabase().table(TABELA_FIN).insert(registros).execute()
                     carregar_financeiro.clear()
