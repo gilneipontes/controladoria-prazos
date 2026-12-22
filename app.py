@@ -6656,6 +6656,278 @@ def exibir_resumo_filtros(df_original, df_filtrado):
 
 
 
+# =====================================================================
+# 💰 FINANCEIRO: cobranças de clientes e baixas (pagamentos parciais ou integrais)
+# Tabelas no Supabase: "financeiro" (cobranças) e "pagamentos" (baixas)
+# =====================================================================
+TABELA_FIN = "financeiro"
+TABELA_PAG = "pagamentos"
+TIPOS_COBRANCA = ["Honorários", "Custas", "Êxito", "Outro"]
+FORMAS_PAGAMENTO = ["Pix", "Dinheiro", "Transferência", "Boleto", "Cartão", "Outra"]
+STATUS_FIN = ["Todos", "Atrasada", "Parcial", "Em aberto", "Quitada", "Cancelada"]
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def carregar_financeiro():
+    try:
+        cob = supabase().table(TABELA_FIN).select("*").order("vencimento").execute().data or []
+        pag = supabase().table(TABELA_PAG).select("*").order("data").execute().data or []
+    except Exception:
+        st.warning("Tabelas do financeiro não encontradas. Execute o SQL de criação no Supabase.")
+        return pd.DataFrame(), pd.DataFrame()
+    return pd.DataFrame(cob), pd.DataFrame(pag)
+
+
+def _status_cobranca(r) -> str:
+    if r["cancelada"]:
+        return "Cancelada"
+    if r["saldo"] <= 0.005:
+        return "Quitada"
+    if pd.notna(r["vencimento"]) and r["vencimento"] < hoje():
+        return "Atrasada"
+    if r["pago"] > 0:
+        return "Parcial"
+    return "Em aberto"
+
+
+def calcular_financeiro(df_c: pd.DataFrame, df_p: pd.DataFrame) -> pd.DataFrame:
+    """Junta cobranças com seus pagamentos e calcula pago, saldo e situação."""
+    if df_c.empty:
+        return pd.DataFrame()
+    df = df_c.copy()
+    df["vencimento"] = pd.to_datetime(df["vencimento"], errors="coerce").dt.date
+    df["valor_total"] = pd.to_numeric(df["valor_total"], errors="coerce").fillna(0.0)
+    df["cancelada"] = df["cancelada"].fillna(False).astype(bool)
+    if df_p.empty:
+        totais = {}
+    else:
+        p = df_p.copy()
+        p["valor"] = pd.to_numeric(p["valor"], errors="coerce").fillna(0.0)
+        totais = p.groupby("cobranca_id")["valor"].sum().to_dict()
+    df["pago"] = df["id"].map(lambda i: float(totais.get(i, 0.0)))
+    df["saldo"] = (df["valor_total"] - df["pago"]).clip(lower=0)
+    df["situacao"] = df.apply(_status_cobranca, axis=1)
+    return df
+
+
+def inserir_cobranca(registro: dict) -> None:
+    supabase().table(TABELA_FIN).insert(registro).execute()
+    carregar_financeiro.clear()
+
+
+def definir_cancelada(id_cobranca: int, cancelada: bool) -> None:
+    supabase().table(TABELA_FIN).update({"cancelada": cancelada}).eq("id", id_cobranca).execute()
+    carregar_financeiro.clear()
+
+
+def registrar_pagamento(id_cobranca: int, data: dt.date, valor: float, forma: str, obs: str) -> None:
+    supabase().table(TABELA_PAG).insert({
+        "cobranca_id": id_cobranca,
+        "data": data.isoformat(),
+        "valor": round(float(valor), 2),
+        "forma": forma,
+        "observacoes": obs or None,
+    }).execute()
+    carregar_financeiro.clear()
+
+
+def excluir_pagamento(id_pagamento: int) -> None:
+    supabase().table(TABELA_PAG).delete().eq("id", id_pagamento).execute()
+    carregar_financeiro.clear()
+
+
+def _reais(v) -> str:
+    try:
+        return f"R$ {float(v):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    except Exception:
+        return "R$ 0,00"
+
+
+def tela_financeiro(df_processos: pd.DataFrame) -> None:
+    st.header("💰 Financeiro")
+    df_c, df_p = carregar_financeiro()
+    df = calcular_financeiro(df_c, df_p)
+
+    ativas = df[~df["cancelada"]] if not df.empty else df
+    total_receber = float(ativas["saldo"].sum()) if not ativas.empty else 0.0
+    vencido = float(ativas[ativas["situacao"] == "Atrasada"]["saldo"].sum()) if not ativas.empty else 0.0
+    recebido_mes = 0.0
+    if not df_p.empty:
+        datas = pd.to_datetime(df_p["data"], errors="coerce")
+        mes_atual = hoje()
+        mascara = (datas.dt.year == mes_atual.year) & (datas.dt.month == mes_atual.month)
+        recebido_mes = float(pd.to_numeric(df_p.loc[mascara, "valor"], errors="coerce").fillna(0).sum())
+    clientes_devendo = int(ativas[ativas["saldo"] > 0]["cliente"].nunique()) if not ativas.empty else 0
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("A receber", _reais(total_receber))
+    m2.metric("Vencido", _reais(vencido))
+    m3.metric("Recebido no mês", _reais(recebido_mes))
+    m4.metric("Clientes devendo", clientes_devendo)
+
+    tab_lista, tab_baixa, tab_novo = st.tabs(["📋 Cobranças", "💵 Dar baixa", "➕ Nova cobrança"])
+
+    # ===== LISTA =====
+    with tab_lista:
+        if df.empty:
+            st.info("Nenhuma cobrança cadastrada ainda. Use a aba ➕ Nova cobrança.")
+        else:
+            f1, f2 = st.columns([2, 1])
+            with f1:
+                busca_cli = st.text_input("Buscar cliente", key="fin_busca", placeholder="Ex: NEVA")
+            with f2:
+                filtro_sit = st.selectbox("Situação", STATUS_FIN, key="fin_sit")
+
+            visao = df.copy()
+            if busca_cli.strip():
+                alvo = remover_acentos(busca_cli.strip())
+                visao = visao[visao["cliente"].apply(remover_acentos).str.contains(alvo, na=False, regex=False)]
+            if filtro_sit != "Todos":
+                visao = visao[visao["situacao"] == filtro_sit]
+            visao = visao.sort_values(["situacao", "vencimento"])
+
+            tabela = pd.DataFrame({
+                "Cliente": visao["cliente"],
+                "Processo": visao["processo"].fillna("—"),
+                "Tipo": visao["tipo"].fillna("—"),
+                "Descrição": visao["descricao"].fillna("—"),
+                "Vencimento": visao["vencimento"],
+                "Valor": visao["valor_total"].astype(float),
+                "Pago": visao["pago"].astype(float),
+                "Saldo": visao["saldo"].astype(float),
+                "Situação": visao["situacao"],
+            })
+            st.dataframe(
+                tabela,
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "Valor": st.column_config.NumberColumn(format="R$ %.2f"),
+                    "Pago": st.column_config.NumberColumn(format="R$ %.2f"),
+                    "Saldo": st.column_config.NumberColumn(format="R$ %.2f"),
+                },
+            )
+            if not tabela.empty:
+                titulo_xls = "Financeiro - cobranças"
+                caminho_xls = gerar_excel_processos_fase(tabela.fillna(""), titulo_xls, nome_aba="Financeiro")
+                with open(caminho_xls, "rb") as arq:
+                    st.download_button(
+                        "📊 Baixar Excel", data=arq.read(),
+                        file_name=f"financeiro_{hoje().isoformat()}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        key="fin_xls",
+                    )
+
+    # ===== DAR BAIXA =====
+    with tab_baixa:
+        abertas = df[(~df["cancelada"]) & (df["saldo"] > 0.005)] if not df.empty else df
+        if abertas.empty:
+            st.success("✅ Nenhuma cobrança em aberto.")
+        else:
+            opcoes = {
+                f"{r['cliente']} | {r['descricao'] or r['tipo'] or 'Cobrança'} | vence {r['vencimento'] or '—'} | saldo {_reais(r['saldo'])}": r
+                for _, r in abertas.sort_values(["vencimento", "cliente"]).iterrows()
+            }
+            escolha = st.selectbox("Escolha a cobrança", list(opcoes.keys()), key="fin_escolha")
+            cob = opcoes[escolha]
+            id_cob = int(cob["id"])
+
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Valor", _reais(cob["valor_total"]))
+            c2.metric("Já pago", _reais(cob["pago"]))
+            c3.metric("Saldo", _reais(cob["saldo"]))
+
+            with st.form(f"form_baixa_{id_cob}", clear_on_submit=True):
+                b1, b2 = st.columns(2)
+                with b1:
+                    data_pag = st.date_input("Data do pagamento", value=hoje(), format="DD/MM/YYYY")
+                    valor_pag = st.number_input("Valor recebido (R$)", min_value=0.01, max_value=float(cob["saldo"]) if cob["saldo"] > 0 else 0.01,
+                                                value=float(cob["saldo"]), step=10.0, format="%.2f")
+                with b2:
+                    forma = st.selectbox("Forma", FORMAS_PAGAMENTO, key=f"forma_{id_cob}")
+                    obs_pag = st.text_input("Observação (opcional)", key=f"obs_pag_{id_cob}")
+                if st.form_submit_button("💵 Registrar pagamento", type="primary", use_container_width=True):
+                    try:
+                        registrar_pagamento(id_cob, data_pag, valor_pag, forma, obs_pag)
+                        st.session_state.aviso = "✅ Pagamento registrado!"
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"❌ Erro ao registrar: {e}")
+
+            st.markdown("**Pagamentos desta cobrança**")
+            pags = df_p[df_p["cobranca_id"] == id_cob] if not df_p.empty else pd.DataFrame()
+            if pags.empty:
+                st.caption("Nenhum pagamento registrado ainda.")
+            else:
+                st.dataframe(pd.DataFrame({
+                    "Data": pd.to_datetime(pags["data"], errors="coerce").dt.date,
+                    "Valor": pd.to_numeric(pags["valor"], errors="coerce").astype(float),
+                    "Forma": pags["forma"].fillna("—"),
+                    "Observação": pags["observacoes"].fillna("—"),
+                }), use_container_width=True, hide_index=True,
+                    column_config={"Valor": st.column_config.NumberColumn(format="R$ %.2f")})
+                with st.expander("↩️ Estornar um pagamento (desfazer baixa)"):
+                    opc_pag = {
+                        f"{pd.to_datetime(p['data']).strftime('%d/%m/%Y')} | {_reais(p['valor'])} | {p['forma'] or '—'}": int(p["id"])
+                        for _, p in pags.iterrows()
+                    }
+                    pag_escolhido = st.selectbox("Pagamento", list(opc_pag.keys()), key=f"est_sel_{id_cob}")
+                    if st.checkbox("Confirmo que quero estornar este pagamento", key=f"est_ok_{id_cob}"):
+                        if st.button("↩️ Estornar", key=f"est_btn_{id_cob}"):
+                            excluir_pagamento(opc_pag[pag_escolhido])
+                            st.session_state.aviso = "✅ Pagamento estornado!"
+                            st.rerun()
+
+            st.divider()
+            if st.button("🚫 Cancelar esta cobrança (ex.: lançada errado)", key=f"canc_{id_cob}"):
+                definir_cancelada(id_cob, True)
+                st.session_state.aviso = "✅ Cobrança cancelada."
+                st.rerun()
+
+    # ===== NOVA COBRANÇA =====
+    with tab_novo:
+        ativos_proc = df_processos[df_processos["ativo"]].drop_duplicates(subset=["numero"]).sort_values("numero") if not df_processos.empty else pd.DataFrame()
+        mapa_proc = {"— sem processo —": (None, "")}
+        for _, p in ativos_proc.iterrows():
+            mapa_proc[f"{p['numero']} | {p['cliente']}"] = (p["numero"], p["cliente"])
+
+        with st.form("form_nova_cobranca", clear_on_submit=True):
+            n1, n2 = st.columns(2)
+            with n1:
+                proc_escolhido = st.selectbox("Processo (opcional)", list(mapa_proc.keys()), key="fin_novo_proc")
+                cliente_txt = st.text_input("Cliente *", help="Se escolher um processo acima, pode deixar em branco.")
+                tipo = st.selectbox("Tipo", TIPOS_COBRANCA)
+                descricao = st.text_input("Descrição", placeholder="Ex: 2ª parcela dos honorários")
+            with n2:
+                valor_novo = st.number_input("Valor total (R$) *", min_value=0.0, step=50.0, format="%.2f")
+                venc_novo = st.date_input("Vencimento", value=hoje(), format="DD/MM/YYYY")
+                obs_novo = st.text_area("Observações", height=100)
+
+            if st.form_submit_button("💾 Salvar cobrança", type="primary", use_container_width=True):
+                num_proc, cli_proc = mapa_proc[proc_escolhido]
+                cliente_final = (cliente_txt or cli_proc or "").strip()
+                if not cliente_final:
+                    st.error("❌ Informe o cliente.")
+                elif valor_novo <= 0:
+                    st.error("❌ Informe o valor da cobrança.")
+                else:
+                    try:
+                        inserir_cobranca({
+                            "cliente": cliente_final,
+                            "processo": num_proc,
+                            "tipo": tipo,
+                            "descricao": descricao.strip() or None,
+                            "valor_total": round(float(valor_novo), 2),
+                            "vencimento": venc_novo.isoformat(),
+                            "cancelada": False,
+                            "observacoes": obs_novo.strip() or None,
+                        })
+                        st.session_state.aviso = "✅ Cobrança cadastrada!"
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"❌ Erro ao salvar: {e}")
+
+
 def main() -> None:
     init_estado()
     aplicar_tema(carregar_tema())
@@ -6695,7 +6967,7 @@ def main() -> None:
             )
 
         st.caption("🧭 NAVEGAR")
-        opcoes_menu = ["🏠 Início", "🎴 Cards", "📊 Relatórios"]
+        opcoes_menu = ["🏠 Início", "🎴 Cards", "📊 Relatórios", "💰 Financeiro"]
 
         # Garante que um valor antigo não quebre o menu
         if st.session_state.aba_selecionada not in opcoes_menu:
@@ -6846,6 +7118,11 @@ def main() -> None:
     # ===== PASSO 2.5: RENDERIZAR DASHBOARD DE RELATÓRIOS =====
     if aba == "📊 Relatórios":
         relatórios_dashboard(df_prazos, df_processos, df_audiencias, df_pericias, df_defesas)
+        st.stop()
+
+    # ===== FINANCEIRO (não depende de prazos) =====
+    if aba == "💰 Financeiro":
+        tela_financeiro(df_processos)
         st.stop()
 
     # ===== APLICAR FILTRO DE BUSCA NAS TABS =====
