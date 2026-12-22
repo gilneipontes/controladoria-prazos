@@ -28,7 +28,8 @@ import streamlit as st
 from supabase import Client, create_client
 
 # ===== CONFIG =====
-st.set_page_config(page_title="Controladoria Jurídica", page_icon="⚖️", layout="wide")
+_icone = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icone.png")
+st.set_page_config(page_title="Controladoria Jurídica", page_icon=_icone if os.path.exists(_icone) else "⚖️", layout="wide")
 
 TZ = ZoneInfo("America/Sao_Paulo")
 TABELA_PRAZOS = "prazos"
