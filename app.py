@@ -266,9 +266,9 @@ def acesso_liberado() -> bool:
 
     _logo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo.png")
     if os.path.exists(_logo):
-        _c1, _c2 = st.columns([1, 6], vertical_alignment="center")
+        _c1, _c2 = st.columns([2, 5], vertical_alignment="center")
         with _c1:
-            st.image(_logo, width=120)
+            st.image(_logo, width=280)
         with _c2:
             st.title("Controladoria Jurídica")
     else:
