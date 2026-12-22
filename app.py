@@ -6767,6 +6767,81 @@ def _reais(v) -> str:
         return "R$ 0,00"
 
 
+@st.dialog("🧮 Conferir parcelas", width="large")
+def janela_parcelas() -> None:
+    prev = st.session_state.get("fin_prev")
+    meta = st.session_state.get("fin_prev_meta")
+    if prev is None or not meta:
+        st.info("Nada para mostrar. Preencha os dados e clique em Gerar parcelas.")
+        return
+
+    st.caption(f"**{meta['cliente']}** | total {_reais(meta['total'])} em {meta['n']} parcela(s). "
+               "Escolha o valor e a data de cada uma.")
+    ver = st.session_state.get("fin_prev_ver", 0)
+    editado = st.data_editor(
+        prev,
+        key=f"fin_editor_{ver}",
+        hide_index=True,
+        use_container_width=True,
+        num_rows="fixed",
+        column_config={
+            "Parcela": st.column_config.NumberColumn(disabled=True),
+            "Valor": st.column_config.NumberColumn(format="R$ %.2f", min_value=0.01),
+            "Vencimento": st.column_config.DateColumn(format="DD/MM/YYYY"),
+        },
+    )
+    valores_ed = pd.to_numeric(editado["Valor"], errors="coerce")
+    soma = round(float(valores_ed.fillna(0).sum()), 2)
+    datas_ok = not editado["Vencimento"].isna().any()
+    valores_ok = not valores_ed.isna().any() and not (valores_ed <= 0).any()
+    diferenca = abs(soma - meta["total"]) > 0.005
+
+    st.write(f"Soma das parcelas: **{_reais(soma)}** de {_reais(meta['total'])}")
+    if diferenca:
+        st.warning("⚠️ A soma não bate com o total. Ajuste antes de salvar.")
+    if not datas_ok:
+        st.warning("⚠️ Preencha a data de todas as parcelas.")
+
+    col_salvar, col_cancelar = st.columns(2)
+    with col_salvar:
+        if st.button("💾 Salvar cobrança(s)", type="primary", use_container_width=True,
+                     disabled=diferenca or not datas_ok or not valores_ok):
+            try:
+                registros = []
+                grupo_id = uuid.uuid4().hex
+                n = meta["n"]
+                for _, linha in editado.iterrows():
+                    i = int(linha["Parcela"])
+                    if n == 1:
+                        desc_i = meta["descricao"] or None
+                    else:
+                        desc_i = (f"{meta['descricao']} – " if meta["descricao"] else "") + f"Parcela {i}/{n}"
+                    registros.append({
+                        "cliente": meta["cliente"],
+                        "processo": meta["processo"],
+                        "tipo": meta["tipo"],
+                        "descricao": desc_i,
+                        "valor_total": round(float(linha["Valor"]), 2),
+                        "vencimento": pd.to_datetime(linha["Vencimento"]).date().isoformat(),
+                        "cancelada": False,
+                        "observacoes": meta["observacoes"],
+                        "grupo": grupo_id,
+                    })
+                supabase().table(TABELA_FIN).insert(registros).execute()
+                carregar_financeiro.clear()
+                st.session_state.pop("fin_prev", None)
+                st.session_state.pop("fin_prev_meta", None)
+                st.session_state.aviso = f"✅ {len(registros)} cobrança(s) cadastrada(s)!"
+                st.rerun()
+            except Exception as e:
+                st.error(f"❌ Erro ao salvar: {e}")
+    with col_cancelar:
+        if st.button("❌ Cancelar", use_container_width=True):
+            st.session_state.pop("fin_prev", None)
+            st.session_state.pop("fin_prev_meta", None)
+            st.rerun()
+
+
 def tela_financeiro(df_processos: pd.DataFrame) -> None:
     st.header("💰 Financeiro")
     df_c, df_p = carregar_financeiro()
@@ -7012,63 +7087,8 @@ def tela_financeiro(df_processos: pd.DataFrame) -> None:
                     "n": n,
                 }
                 st.session_state["fin_prev_ver"] = st.session_state.get("fin_prev_ver", 0) + 1
+                janela_parcelas()
 
-        prev = st.session_state.get("fin_prev")
-        meta = st.session_state.get("fin_prev_meta")
-        if prev is not None and meta:
-            st.markdown("**Confira e ajuste as parcelas** (você pode editar o valor e a data de cada uma):")
-            ver = st.session_state.get("fin_prev_ver", 0)
-            editado = st.data_editor(
-                prev,
-                key=f"fin_editor_{ver}",
-                hide_index=True,
-                use_container_width=True,
-                num_rows="fixed",
-                column_config={
-                    "Parcela": st.column_config.NumberColumn(disabled=True),
-                    "Valor": st.column_config.NumberColumn(format="R$ %.2f", min_value=0.01),
-                    "Vencimento": st.column_config.DateColumn(format="DD/MM/YYYY"),
-                },
-            )
-            valores_ed = pd.to_numeric(editado["Valor"], errors="coerce")
-            soma = round(float(valores_ed.fillna(0).sum()), 2)
-            datas_ok = not editado["Vencimento"].isna().any()
-            diferenca = abs(soma - meta["total"]) > 0.005
-            if diferenca:
-                st.warning(f"⚠️ A soma das parcelas ({_reais(soma)}) não bate com o total ({_reais(meta['total'])}). Ajuste antes de salvar.")
-            if not datas_ok:
-                st.warning("⚠️ Preencha a data de todas as parcelas.")
-            if st.button("💾 Salvar cobrança(s)", type="primary", use_container_width=True,
-                         key="fin_salvar_parc", disabled=(diferenca or not datas_ok or valores_ed.isna().any() or (valores_ed <= 0).any())):
-                try:
-                    registros = []
-                    grupo_id = uuid.uuid4().hex
-                    for _, linha in editado.iterrows():
-                        i = int(linha["Parcela"])
-                        n = meta["n"]
-                        if n == 1:
-                            desc_i = meta["descricao"] or None
-                        else:
-                            desc_i = (f"{meta['descricao']} – " if meta["descricao"] else "") + f"Parcela {i}/{n}"
-                        registros.append({
-                            "cliente": meta["cliente"],
-                            "processo": meta["processo"],
-                            "tipo": meta["tipo"],
-                            "descricao": desc_i,
-                            "valor_total": round(float(linha["Valor"]), 2),
-                            "vencimento": pd.to_datetime(linha["Vencimento"]).date().isoformat(),
-                            "cancelada": False,
-                            "observacoes": meta["observacoes"],
-                            "grupo": grupo_id,
-                        })
-                    supabase().table(TABELA_FIN).insert(registros).execute()
-                    carregar_financeiro.clear()
-                    st.session_state.pop("fin_prev", None)
-                    st.session_state.pop("fin_prev_meta", None)
-                    st.session_state.aviso = f"✅ {len(registros)} cobrança(s) cadastrada(s)!"
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"❌ Erro ao salvar: {e}")
 
 
 def main() -> None:
