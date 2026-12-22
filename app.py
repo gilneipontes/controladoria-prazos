@@ -264,7 +264,7 @@ def acesso_liberado() -> bool:
     if st.session_state.get("autenticado"):
         return True
 
-    _logo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo.png")
+    _logo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo_kaipper_hd.png")
     if os.path.exists(_logo):
         _c1, _c2 = st.columns([2, 5], vertical_alignment="center")
         with _c1:
@@ -7116,8 +7116,8 @@ def main() -> None:
         st.stop()
 
     with st.sidebar:
-        if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo.png")):
-            st.image(os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo.png"), use_container_width=True)
+        if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo_kaipper_hd.png")):
+            st.image(os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo_kaipper_hd.png"), use_container_width=True)
         st.title("⚖️ Controladoria")
         # ===== CADASTROS: abrem em janela no centro da tela =====
         st.caption("➕ CADASTRAR")
